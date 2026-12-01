@@ -77,6 +77,7 @@ const DrawingCanvas = GObject.registerClass(
             this._stampCounter = 1;
             this._selectedStroke = null;
             this._blurSourceProvider = null;
+            this._strokeAddedHandler = null;
 
             this._scaleX = 1;
             this._scaleY = 1;
@@ -95,6 +96,12 @@ const DrawingCanvas = GObject.registerClass(
         }
         setStrokeWidth(w) { this._strokeWidth = w; }
         setBlurSourceProvider(fn) { this._blurSourceProvider = fn; }
+        setStrokeAddedHandler(fn) { this._strokeAddedHandler = fn; }
+
+        _addStroke(stroke) {
+            this._strokes.push(stroke);
+            this._strokeAddedHandler?.();
+        }
 
         // Maps canvas-local coordinates onto the full-stage screenshot pixels.
         _localBlurSource() {
@@ -118,12 +125,17 @@ const DrawingCanvas = GObject.registerClass(
             this.queue_repaint();
         }
 
+        // Returns the removed stroke, so it can be redone.
         undo() {
-            if (this._strokes.length > 0) {
-                this._strokes.pop();
-                this._selectedStroke = null;
-                this.queue_repaint();
-            }
+            const stroke = this._strokes.pop() ?? null;
+            this._selectedStroke = null;
+            this.queue_repaint();
+            return stroke;
+        }
+
+        redo(stroke) {
+            this._strokes.push(stroke);
+            this.queue_repaint();
         }
 
         hasStrokes() { return this._strokes.length > 0; }
@@ -227,7 +239,7 @@ const DrawingCanvas = GObject.registerClass(
 
         _finishStamp() {
             if (this._currentStroke)
-                this._strokes.push(this._currentStroke);
+                this._addStroke(this._currentStroke);
             this._stampCounter++;
             this._currentStroke = null;
             this.queue_repaint();
@@ -253,7 +265,7 @@ const DrawingCanvas = GObject.registerClass(
 
         _endDrawing() {
             if (this._currentStroke && this._currentStroke.stagePoints.length > 1)
-                this._strokes.push(this._currentStroke);
+                this._addStroke(this._currentStroke);
 
             this._currentStroke = null;
             this._drawing = false;
@@ -269,7 +281,7 @@ const DrawingCanvas = GObject.registerClass(
 
         commitTextStroke(stroke) {
             if (stroke)
-                this._strokes.push(stroke);
+                this._addStroke(stroke);
             this.queue_repaint();
         }
 
@@ -416,6 +428,7 @@ export default class GradiaCompanion extends Extension {
         this._gradiaSettings = new GradiaSettings(this);
         this._toolbar = null;
         this._canvases = [];
+        this._redoStack = [];
         this._overlays = [];
         this._bins = [];
         this._textEntry = null;
@@ -1221,6 +1234,7 @@ export default class GradiaCompanion extends Extension {
         const ui = Main.screenshotUI;
 
         this._canvases = [];
+        this._redoStack = [];
         this._overlays = [];
         this._bins = [];
 
@@ -1240,6 +1254,8 @@ export default class GradiaCompanion extends Extension {
                 coordinate: Clutter.BindCoordinate.ALL,
             }));
             canvas.setBlurSourceProvider(() => this._ensureBlurSource());
+            // A new stroke makes the undone strokes impossible to redo.
+            canvas.setStrokeAddedHandler(() => { this._redoStack = []; });
             ui.insert_child_below(canvas, ui._areaSelector);
             this._canvases.push(canvas);
 
@@ -1346,16 +1362,24 @@ export default class GradiaCompanion extends Extension {
             }
             for (let i = this._canvases.length - 1; i >= 0; i--) {
                 if (this._canvases[i].hasStrokes()) {
-                    this._canvases[i].undo();
+                    const canvas = this._canvases[i];
+                    this._redoStack.push({ canvas, stroke: canvas.undo() });
                     break;
                 }
             }
+        });
+
+        this._toolbar.connect('redo', () => {
+            const entry = this._redoStack.pop();
+            if (entry)
+                entry.canvas.redo(entry.stroke);
         });
 
         this._toolbar.connect('clear', () => {
             this._cancelTextEntry();
             this._clearAllSelections();
             this._hideTrashButton();
+            this._redoStack = [];
             for (const canvas of this._canvases)
                 canvas.clear();
         });
@@ -1390,6 +1414,11 @@ export default class GradiaCompanion extends Extension {
             const sym = event.get_key_symbol();
             const mods = event.get_state();
             const ctrl = mods & Clutter.ModifierType.CONTROL_MASK;
+
+            if (ctrl && (sym === Clutter.KEY_Z || sym === Clutter.KEY_y)) {
+                this._toolbar.emit('redo');
+                return Clutter.EVENT_STOP;
+            }
 
             if (ctrl && sym === Clutter.KEY_z) {
                 this._toolbar.emit('undo');
@@ -1497,6 +1526,7 @@ export default class GradiaCompanion extends Extension {
     }
 
     _removeUI() {
+        this._redoStack = [];
         this._cancelTextEntry();
         this._destroyTrashButton();
         this._releaseBlurSource();

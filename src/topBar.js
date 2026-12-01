@@ -44,6 +44,7 @@ export const Toolbar = GObject.registerClass({
         'color-changed': { param_types: [GObject.TYPE_STRING] },
         'line-width-changed': { param_types: [GObject.TYPE_DOUBLE] },
         'undo': {},
+        'redo': {},
         'clear': {},
     },
 }, class Toolbar extends St.BoxLayout {
@@ -204,6 +205,17 @@ export const Toolbar = GObject.registerClass({
         this.add_child(this._undoBtn);
 
         attachTooltip(this._undoBtn, 'Undo');
+
+        this._redoBtn = new St.Button({
+            child: makeIcon('edit-redo-symbolic', this._extensionPath),
+            style_class: 'screenshot-ui-type-button gradia-square-button',
+            reactive: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._redoBtn.connect('clicked', () => this.emit('redo'));
+        this.add_child(this._redoBtn);
+
+        attachTooltip(this._redoBtn, 'Redo');
 
         this._clearBtn = new St.Button({
             child: makeIcon('user-trash-symbolic', this._extensionPath),
