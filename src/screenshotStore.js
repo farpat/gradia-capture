@@ -44,9 +44,11 @@ function _pixbufSaveToStreamAsync(pixbuf, format = 'png') {
     });
 }
 
-async function _writeBytesToFile(file, bytes) {
+async function _writeBytesToFile(file, bytes, overwrite = false) {
     return new Promise((resolve, reject) => {
-        const stream = file.create(Gio.FileCreateFlags.NONE, null);
+        const stream = overwrite
+            ? file.replace(null, false, Gio.FileCreateFlags.NONE, null)
+            : file.create(Gio.FileCreateFlags.NONE, null);
         stream.write_bytes_async(bytes, GLib.PRIORITY_DEFAULT, null, (s, res) => {
             try {
                 s.write_bytes_finish(res);
@@ -188,7 +190,7 @@ async function _saveToUserChosenLocation(bytes, pixbuf, format = 'png') {
     if (format !== 'png')
         finalBytes = await _pixbufSaveToStreamAsync(pixbuf, format);
 
-    const file = await _writeBytesToFile(Gio.File.new_for_uri(chosenUri), finalBytes);
+    const file = await _writeBytesToFile(Gio.File.new_for_uri(chosenUri), finalBytes, true);
     if (file)
         _showToast(file, pixbuf, false);
     return file;
