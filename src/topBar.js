@@ -45,6 +45,7 @@ export const Toolbar = GObject.registerClass({
         'line-width-changed': { param_types: [GObject.TYPE_DOUBLE] },
         'undo': {},
         'redo': {},
+        'pick-color': {},
         'clear': {},
     },
 }, class Toolbar extends St.BoxLayout {
@@ -70,7 +71,7 @@ export const Toolbar = GObject.registerClass({
 
         this._buildToolButtons();
         this._addSeparator();
-        this._buildColorButtons();
+        this._buildColorMenu();
         this._addSeparator();
         this._buildLineWidthSlider();
         this._addSeparator();
@@ -89,12 +90,10 @@ export const Toolbar = GObject.registerClass({
         const hasSelection = this._hasSelection?.() ?? false;
         const enabled = drawing || hasSelection;
 
-        for (const btn of this._colorButtons) {
-            btn.reactive = enabled;
-            btn.opacity = enabled ? 255 : 80;
-            if (!enabled)
-                btn.style = 'border-color: transparent;';
-        }
+        this._colorButton.reactive = enabled;
+        this._colorButton.opacity = enabled ? 255 : 80;
+        if (!enabled)
+            this.closeColorMenu();
         this._slider.reactive = enabled;
         this._slider.opacity = enabled ? 255 : 80;
     }
@@ -112,12 +111,25 @@ export const Toolbar = GObject.registerClass({
 
     _applyColor(hex) {
         this._selectedColor = hex;
+        // A color outside the presets comes from the picker: show it in the menu.
+        if (!COLORS.some(color => color.hex === hex)) {
+            this._pickedColorButton._colorHex = hex;
+            this._pickedColorButton.visible = true;
+        }
         for (const btn of this._colorButtons) {
+            if (!btn._colorHex)
+                continue;
             const selected = btn._colorHex === hex;
             btn.style = `border-color: ${selected ? btn._colorHex : 'transparent'};`;
             btn._swatch.style = `background-color: ${btn._colorHex};`;
         }
+        this._colorButtonSwatch.style = `background-color: ${hex};`;
         this.emit('color-changed', hex);
+    }
+
+    setPickedColor(hex) {
+        this._applyColor(hex);
+        this._saveCurrentToolEntry();
     }
 
     _applyLineWidth(width) {
@@ -153,38 +165,97 @@ export const Toolbar = GObject.registerClass({
         }
     }
 
-    _buildColorButtons() {
-        for (const color of COLORS) {
-            const selected = color.hex === this._selectedColor;
+    _buildColorMenu() {
+        this._colorButton = new St.Button({
+            style_class: 'gradia-ring-button gradia-color-menu-button',
+            y_align: Clutter.ActorAlign.CENTER,
+            layout_manager: new Clutter.BinLayout(),
+        });
+        this._colorButtonSwatch = new St.Widget({
+            style_class: 'gradia-swatch',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._colorButton.add_child(this._colorButtonSwatch);
+        this._colorButton.connect('clicked', () => this._toggleColorMenu());
+        this.add_child(this._colorButton);
+        attachTooltip(this._colorButton, 'Color');
 
-            const ring = new St.Button({
-                style_class: 'gradia-ring-button',
-                style: `border-color: ${selected ? color.hex : 'transparent'};`,
-                y_align: Clutter.ActorAlign.CENTER,
-                layout_manager: new Clutter.BinLayout(),
-            });
+        // The extension adds the menu to the screenshot UI, above the toolbar.
+        this.colorMenu = new St.BoxLayout({
+            style_class: 'screenshot-ui-panel gradia-color-menu',
+            x_align: Clutter.ActorAlign.START,
+            y_align: Clutter.ActorAlign.START,
+            reactive: true,
+            visible: false,
+        });
+        for (const color of COLORS)
+            this.colorMenu.add_child(this._makeColorRing(color.hex, color.name));
 
-            const swatch = new St.Widget({
-                style_class: 'gradia-swatch',
-                style: `background-color: ${color.hex};`,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
+        this._pickedColorButton = this._makeColorRing(null, 'Picked color');
+        this._pickedColorButton.visible = false;
+        this.colorMenu.add_child(this._pickedColorButton);
 
-            ring._colorHex = color.hex;
-            ring._swatch = swatch;
+        this.colorMenu.add_child(new St.Widget({ style_class: 'gradia-separator', y_expand: true }));
 
-            ring.add_child(swatch);
-            ring.connect('clicked', () => this._onColorClicked(color.hex));
-            this.add_child(ring);
-            this._colorButtons.push(ring);
+        const pickerButton = new St.Button({
+            child: makeIcon('color-select-symbolic', this._extensionPath),
+            style_class: 'screenshot-ui-type-button gradia-square-button',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        pickerButton.connect('clicked', () => {
+            this.closeColorMenu();
+            this.emit('pick-color');
+        });
+        this.colorMenu.add_child(pickerButton);
+        attachTooltip(pickerButton, 'Pick a color on the screen');
 
-            attachTooltip(ring, color.name);
+        this.connect('destroy', () => this.colorMenu.destroy());
+    }
+
+    _makeColorRing(hex, name) {
+        const ring = new St.Button({
+            style_class: 'gradia-ring-button',
+            y_align: Clutter.ActorAlign.CENTER,
+            layout_manager: new Clutter.BinLayout(),
+        });
+        const swatch = new St.Widget({
+            style_class: 'gradia-swatch',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        ring._colorHex = hex;
+        ring._swatch = swatch;
+        ring.add_child(swatch);
+        ring.connect('clicked', () => {
+            this._onColorClicked(ring._colorHex);
+            this.closeColorMenu();
+        });
+        this._colorButtons.push(ring);
+        attachTooltip(ring, name);
+        return ring;
+    }
+
+    _toggleColorMenu() {
+        if (this.colorMenu.visible) {
+            this.closeColorMenu();
+            return;
         }
+        // Open the menu under the color button.
+        const [buttonX, buttonY] = this._colorButton.get_transformed_position();
+        const [parentX, parentY] = this.colorMenu.get_parent().get_transformed_position();
+        const [, buttonHeight] = this._colorButton.get_transformed_size();
+        this.colorMenu.set_position(
+            Math.round(buttonX - parentX - 8),
+            Math.round(buttonY - parentY + buttonHeight + 16));
+        this.colorMenu.show();
+    }
+
+    closeColorMenu() {
+        this.colorMenu.hide();
     }
 
     _buildLineWidthSlider() {
         this._slider = new Slider((this._lineWidth - LINE_WIDTH_MIN) / (LINE_WIDTH_MAX - LINE_WIDTH_MIN));
-        this._slider.style = 'width: 80px;';
+        this._slider.style = 'width: 100px;';
         this._slider.y_align = Clutter.ActorAlign.CENTER;
         this._slider.connect('notify::value', () => {
             this._lineWidth = LINE_WIDTH_MIN + this._slider.value * (LINE_WIDTH_MAX - LINE_WIDTH_MIN);
@@ -238,6 +309,7 @@ export const Toolbar = GObject.registerClass({
         if (btn && !btn.reactive)
             return;
 
+        this.closeColorMenu();
         this._saveCurrentToolEntry();
         this._selectedTool = id;
         for (const btn of this._toolButtons)

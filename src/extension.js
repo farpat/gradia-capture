@@ -831,7 +831,8 @@ export default class GradiaCompanion extends Extension {
         this._releaseBlurSource();
         const entry = { texture, surface: null, scale: 1 };
         this._blurSource = entry;
-        this._loadBlurSource(entry).catch(e => {
+        entry.promise = this._loadBlurSource(entry);
+        entry.promise.catch(e => {
             console.error(`Gradia: failed to read screenshot for blur: ${e.message}`);
         });
         return null;
@@ -852,9 +853,30 @@ export default class GradiaCompanion extends Extension {
         cr.$dispose();
 
         entry.scale = pixbuf.get_width() / (global.stage.width || pixbuf.get_width());
+        entry.pixbuf = pixbuf;
         entry.surface = surface;
         for (const canvas of this._canvases ?? [])
             canvas.queue_repaint();
+    }
+
+    // Read the color of the frozen screen under the click, for the color picker.
+    async _pickColorAt(stageX, stageY) {
+        this._isPickingColor = false;
+        this._setTool(this._toolbar.selectedTool);
+
+        this._ensureBlurSource();
+        const entry = this._blurSource;
+        if (!entry)
+            throw new Error('The screenshot UI has no stage screenshot');
+        await entry.promise;
+
+        const { pixbuf, scale } = entry;
+        const x = Math.min(pixbuf.get_width() - 1, Math.max(0, Math.round(stageX * scale)));
+        const y = Math.min(pixbuf.get_height() - 1, Math.max(0, Math.round(stageY * scale)));
+        const pixel = pixbuf.new_subpixbuf(x, y, 1, 1).get_pixels();
+        const hex = '#' + [pixel[0], pixel[1], pixel[2]]
+            .map(channel => channel.toString(16).padStart(2, '0')).join('');
+        this._toolbar?.setPickedColor(hex);
     }
 
     _releaseBlurSource() {
@@ -1266,6 +1288,14 @@ export default class GradiaCompanion extends Extension {
             overlay.connect('button-press-event', (_actor, event) => {
                 const tool = this._toolbar?.selectedTool;
 
+                if (this._isPickingColor) {
+                    const [stageX, stageY] = event.get_coords();
+                    this._pickColorAt(stageX, stageY).catch(e => {
+                        console.error(`Gradia: failed to pick a color: ${e.message}`);
+                    });
+                    return Clutter.EVENT_STOP;
+                }
+
                 if (tool === 'text') {
                     const [stageX, stageY] = event.get_coords();
                     this._spawnTextEntry(stageX, stageY);
@@ -1369,6 +1399,13 @@ export default class GradiaCompanion extends Extension {
             }
         });
 
+        this._toolbar.connect('pick-color', () => {
+            this._isPickingColor = true;
+            this._ensureBlurSource();
+            for (const overlay of this._overlays)
+                overlay.reactive = true;
+        });
+
         this._toolbar.connect('redo', () => {
             const entry = this._redoStack.pop();
             if (entry)
@@ -1407,6 +1444,8 @@ export default class GradiaCompanion extends Extension {
         }
 
         primaryBin.add_child(this._toolbar);
+        // The screenshot UI uses a fixed layout: the menu can sit anywhere on it.
+        ui.add_child(this._toolbar.colorMenu);
 
         this._resolutionOverlay = new ResolutionOverlay(primaryBin);
 
@@ -1527,6 +1566,7 @@ export default class GradiaCompanion extends Extension {
 
     _removeUI() {
         this._redoStack = [];
+        this._isPickingColor = false;
         this._cancelTextEntry();
         this._destroyTrashButton();
         this._releaseBlurSource();

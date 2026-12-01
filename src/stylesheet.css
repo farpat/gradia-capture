@@ -178,3 +178,9 @@
     font-weight: 700;
     padding: 14px 24px;
 }
+
+.gradia-color-menu {
+    border-radius: 9999px;
+    padding: 8px 8px;
+    spacing: 10px;
+}
