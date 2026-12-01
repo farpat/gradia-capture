@@ -26,12 +26,12 @@ function makeIcon(spec, extensionPath = '') {
         const fullPath = spec.startsWith('/') ? spec : `${extensionPath}/${spec}`;
         return new St.Icon({
             gicon: Gio.Icon.new_for_string(fullPath),
-            style: 'icon-size: 16px;',
+            style: 'icon-size: 20px;',
         });
     }
     return new St.Icon({
         icon_name: spec,
-        style: 'icon-size: 16px;',
+        style: 'icon-size: 20px;',
     });
 }
 
